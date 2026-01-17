@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'dart:async';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:speech_to_text/speech_recognition_result.dart';
+import 'package:speech_to_text/speech_to_text.dart';
 
 final Guid serviceUUID = Guid("12345678-1234-1234-1234-1234567890ab");
 final Guid charUUID = Guid("abcdefab-1234-5678-1234-abcdefabcdef");
@@ -68,66 +70,125 @@ class _HomePageState extends State<HomePage> {
   bool get isConnected => connectedDevice != null;
 
   @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('ESP32 BLE Controller')),
-      body: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          children: [
-            // ===== TOP BUTTON =====
-            SizedBox(
-              width: double.infinity,
-              child: ElevatedButton(
-                onPressed: () async {
-                  await Navigator.push(
-                    context,
-                    MaterialPageRoute(builder: (_) => const ScanPage()),
-                  );
-                  setState(() {});
-                },
-                child: const Text('Scan Bluetooth'),
+Widget build(BuildContext context) {
+  return Scaffold(
+    appBar: AppBar(
+      title: const Text('Controller'),
+      actions: [
+        if (connectedDevice != null)
+          IconButton(
+            icon: const Icon(Icons.bluetooth_disabled),
+            tooltip: 'Disconnect',
+            onPressed: () async {
+              await disconnectDevice();
+              setState(() {});
+            },
+          ),
+      ],
+    ),
+    body: Padding(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+
+          // ===== TOP IMAGE =====
+          Image.asset(
+            'assets/images/logo.png',
+            height: 160,
+            fit: BoxFit.contain,
+          ),
+
+          const SizedBox(height: 30),
+
+          // ===== SCAN BUTTON =====
+          SizedBox(
+            width: double.infinity,
+            height: 48,
+            child: ElevatedButton.icon(
+              icon: const Icon(Icons.bluetooth_searching),
+              label: const Text('Scan Bluetooth'),
+              onPressed: () async {
+                await Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const ScanPage()),
+                );
+                setState(() {});
+              },
+            ),
+          ),
+
+          const SizedBox(height: 20),
+
+          // ===== BOTTOM BUTTON (CHANGED) =====
+          SizedBox(
+            width: double.infinity,
+            height: 52,
+            child: ElevatedButton.icon(
+              icon: Icon(
+                isConnected ? Icons.play_arrow : Icons.lock,
               ),
-            ),
-
-            const SizedBox(height: 20),
-
-            // ===== BOTTOM BUTTON =====
-            SizedBox(
-              width: double.infinity,
-              child: ElevatedButton(
-                onPressed: isConnected
-                    ? () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (_) => const SecondPage(),
-                          ),
-                        );
-                      }
-                    : null,
-                child: const Text('Go to Second Page'),
+              label: Text(
+                isConnected
+                    ? 'Open Controller'
+                    : 'Connect Device First',
               ),
+              style: ElevatedButton.styleFrom(
+                backgroundColor:
+                    isConnected ? Colors.green : Colors.grey,
+              ),
+              onPressed: isConnected
+                  ? () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => const SecondPage(),
+                        ),
+                      );
+                    }
+                  : null,
             ),
+          ),
 
-            const SizedBox(height: 40),
+          const SizedBox(height: 40),
 
-            Text(
-              isConnected
-                  ? '✅ Connected to ${connectedDevice!.platformName}'
-                  : '❌ Not Connected',
-              style: const TextStyle(fontSize: 16),
-            ),
-          ],
-        ),
+          // ===== STATUS TEXT =====
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                isConnected
+                    ? Icons.bluetooth_connected
+                    : Icons.bluetooth_disabled,
+                color: isConnected ? Colors.green : Colors.red,
+              ),
+              const SizedBox(width: 8),
+              Text(
+                isConnected
+                    ? 'Connected to ${connectedDevice!.platformName}'
+                    : 'Not Connected',
+                style: const TextStyle(fontSize: 16),
+              ),
+            ],
+          ),
+        ],
       ),
-    );
-  }
+    ),
+  );
+}
+
 }
 
 // =================================================
 // SCAN PAGE
 // =================================================
+Future<void> disconnectDevice() async {
+  if (connectedDevice == null) return;
+
+  await connectedDevice!.disconnect();
+  connectedDevice = null;
+}
+
 class ScanPage extends StatefulWidget {
   const ScanPage({super.key});
 
@@ -217,8 +278,6 @@ class _ScanPageState extends State<ScanPage> {
 // =================================================
 // SECOND PAGE
 // =================================================
-
-
 class SecondPage extends StatefulWidget {
   const SecondPage({super.key});
 
@@ -231,10 +290,63 @@ class _SecondPageState extends State<SecondPage> {
   int _currentIndex = 0;
   Timer? send2Timer;
 
+  SpeechToText _speechToText = SpeechToText();
+  bool _speechEnabled = false;
+  String _lastWords = '';
+
   @override
   void initState() {
     super.initState();
     discoverCharacteristic();
+    _initSpeech();
+  }
+
+  Future<void> _initSpeech() async {
+    _speechEnabled = await _speechToText.initialize(
+      onStatus: (status) => debugPrint('STT status: $status'),
+      onError: (error) => debugPrint('STT error: $error'),
+    );
+    setState(() {});
+  }
+
+  Future<void> _startListening() async {
+    await _speechToText.listen(
+      onResult: _onSpeechResult,
+      listenMode: ListenMode.confirmation,
+    );
+    setState(() {});
+  }
+
+  Future<void> _stopListening() async {
+    await _speechToText.stop();
+    setState(() {});
+  }
+
+  void _onSpeechResult(SpeechRecognitionResult result) {
+    if (result.finalResult) {
+      setState(() {
+        _lastWords = result.recognizedWords;
+      });
+      handleVoiceCommand(_lastWords);
+    }
+  }
+
+  void handleVoiceCommand(String text) {
+    final cmd = text.toLowerCase();
+
+    if (cmd.contains('start') || cmd.contains('stop')) {
+      sendCommand('0');
+    } else if (cmd.contains('ignition') || cmd.contains('engine')) {
+      sendCommand('1');
+    } else if (cmd.contains('left')) {
+      sendCommand('2');
+    } else if (cmd.contains('right')) {
+      sendCommand('3');
+    } else if (cmd.contains('horn') || cmd.contains('beep')) {
+      sendCommand('4');
+    } else if (cmd.contains('hazard') || cmd.contains('warning')) {
+      sendCommand('5');
+    }
   }
 
   Future<void> discoverCharacteristic() async {
@@ -265,22 +377,11 @@ class _SecondPageState extends State<SecondPage> {
   // =========================
   // HOLD SEND "2"
   // =========================
-  void startSending2() {
-    sendCommand("2"); // send immediately
-    send2Timer = Timer.periodic(
-      const Duration(seconds: 1),
-      (_) => sendCommand("2"),
-    );
-  }
-
-  void stopSending2() {
-    send2Timer?.cancel();
-    send2Timer = null;
-  }
 
   @override
   void dispose() {
-    stopSending2();
+    _speechToText.stop();
+    send2Timer?.cancel();
     super.dispose();
   }
 
@@ -396,29 +497,64 @@ class _SecondPageState extends State<SecondPage> {
   // TAB 2 — VOICE (DESIGN ONLY)
   // =========================
   Widget voiceTab() {
+    final bool isListening = _speechToText.isListening;
+
     return Padding(
       padding: const EdgeInsets.all(24),
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
+          // =========================
+          // MIC BUTTON
+          // =========================
           Container(
             width: 120,
             height: 120,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
-              color: Colors.blue.withOpacity(0.15),
+              color: isListening
+                  ? Colors.red.withOpacity(0.25)
+                  : Colors.blue.withOpacity(0.15),
             ),
             child: IconButton(
               iconSize: 64,
-              icon: const Icon(Icons.mic),
-              onPressed: () {},
+              icon: Icon(isListening ? Icons.mic : Icons.mic_none),
+              onPressed: !_speechEnabled
+                  ? null
+                  : isListening
+                      ? _stopListening
+                      : _startListening,
             ),
           ),
+
           const SizedBox(height: 20),
-          const Text(
-            "Tap to speak",
-            style: TextStyle(fontSize: 18),
+
+          Text(
+            isListening ? "Listening..." : "Tap to speak",
+            style: const TextStyle(fontSize: 18),
           ),
+
+          const SizedBox(height: 24),
+
+          // =========================
+          // RECOGNIZED TEXT OUTPUT
+          // =========================
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: Colors.black12,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Text(
+              _lastWords.isEmpty
+                  ? "Your command will appear here"
+                  : _lastWords,
+              style: const TextStyle(fontSize: 16),
+              textAlign: TextAlign.center,
+            ),
+          ),
+
           const SizedBox(height: 30),
           const Divider(),
           const Text("Example commands"),
@@ -430,6 +566,7 @@ class _SecondPageState extends State<SecondPage> {
       ),
     );
   }
+
 }
 
 class PressableCircleButton extends StatefulWidget {
@@ -521,57 +658,3 @@ class _PressableCircleButtonState extends State<PressableCircleButton> {
     );
   }
 }
-
-
-// Widget circleButton({
-//   required IconData icon,
-//   required String label,
-//   required double size,
-//   required VoidCallback onTap,
-//   bool isMain = false,
-//   Color iconColor = Colors.white,
-// }) {
-//   return Column(
-//     children: [
-//       GestureDetector(
-//         onTap: onTap,
-//         child: Container(
-//           width: size,
-//           height: size,
-//           decoration: BoxDecoration(
-//             shape: BoxShape.circle,
-//             gradient: RadialGradient(
-//               colors: isMain
-//                   ? [Colors.grey.shade800, Colors.black]
-//                   : [Colors.grey.shade700, Colors.grey.shade900],
-//             ),
-//             boxShadow: const [
-//               BoxShadow(
-//                 color: Colors.black54,
-//                 blurRadius: 10,
-//                 offset: Offset(0, 4),
-//               )
-//             ],
-//             border: Border.all(color: Colors.grey.shade400, width: 2),
-//           ),
-//           child: Center(
-//             child: Icon(
-//               icon,
-//               size: isMain ? 50 : 32,
-//               color: iconColor,
-//             ),
-//           ),
-//         ),
-//       ),
-//       const SizedBox(height: 8),
-//       Text(
-//         label,
-//         textAlign: TextAlign.center,
-//         style: TextStyle(
-//           color: Colors.grey.shade300,
-//           fontSize: isMain ? 12 : 11,
-//         ),
-//       ),
-//     ],
-//   );
-// }
